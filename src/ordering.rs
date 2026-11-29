@@ -16,8 +16,24 @@ pub enum Done<T> {
     Sent(T),
     /// Taken back before it was sent, as asked.
     Aborted,
-    /// The controller gave up on it: single-shot, or going bus-off.
-    GaveUp,
+    /// The controller gave up on it, for the reason given.
+    GaveUp(Cause),
+}
+
+/// Why the controller gave up on a transmission ([`Done::GaveUp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum Cause {
+    /// A reason the controller doesn't report.
+    Unknown,
+    /// Its last attempt lost arbitration (single-shot).
+    ArbitrationLost,
+    /// Its last attempt ended in a bus error (single-shot, or a limit on
+    /// retransmissions).
+    BusError,
+    /// The controller went bus-off.
+    BusOff,
 }
 
 /// What [`Outstanding::finish`] found finished.
@@ -116,18 +132,30 @@ impl<I: Copy + PartialEq, T, const SLOTS: usize> Outstanding<I, T, SLOTS> {
 
     /// The transmission in `slot` has finished: `sent` with its time if it
     /// was transmitted. If not, it was aborted when that was asked for, or
-    /// else the controller gave up on it. Returns which it was, or `None` if
-    /// no unfinished transmission is in `slot`.
+    /// else the controller gave up on it, for a reason it doesn't say
+    /// ([`Cause::Unknown`]). Returns which it was, or `None` if no unfinished
+    /// transmission is in `slot`.
     pub fn finish(&mut self, slot: u8, sent: Option<T>) -> Option<Finished<I>> {
+        self.end(slot, sent.ok_or(Cause::Unknown))
+    }
+
+    /// The transmission in `slot` has finished unsent, the controller having
+    /// given up on it for `cause`; or, if its abort was asked for, it was
+    /// aborted. As [`finish`](Self::finish) returns.
+    pub fn give_up(&mut self, slot: u8, cause: Cause) -> Option<Finished<I>> {
+        self.end(slot, Err(cause))
+    }
+
+    fn end(&mut self, slot: u8, ended: Result<T, Cause>) -> Option<Finished<I>> {
         // A slot is reused once it has finished, so it's the oldest
         // unfinished transmission in it that finished now.
         let entry = self.iter_mut().find(|e| e.slot == slot && e.done.is_none())?;
-        let done = match sent {
-            Some(time) => Done::Sent(time),
-            None if entry.abort_requested => Done::Aborted,
-            None => Done::GaveUp,
+        let done = match ended {
+            Ok(time) => Done::Sent(time),
+            Err(_) if entry.abort_requested => Done::Aborted,
+            Err(cause) => Done::GaveUp(cause),
         };
-        let gave_up = matches!(done, Done::GaveUp);
+        let gave_up = matches!(done, Done::GaveUp(_));
         entry.done = Some(done);
         Some(Finished { id: entry.id, gave_up })
     }
@@ -192,8 +220,21 @@ mod tests {
         o.push(3, 1); // C took B's slot
         o.finish(1, Some(30));
         o.finish(0, Some(10));
-        assert_eq!(reports(&mut o), [(1, Done::Sent(10)), (2, Done::GaveUp), (3, Done::Sent(30))]);
+        assert_eq!(reports(&mut o), [(1, Done::Sent(10)), (2, Done::GaveUp(Cause::Unknown)), (3, Done::Sent(30))]);
         assert_eq!(o.finish(1, None), None, "nothing left in the slot");
+    }
+
+    #[test]
+    fn a_cause_is_kept_and_an_abort_asked_for_wins() {
+        let mut o = Outstanding::<u32, u32, SLOTS>::new();
+        o.push(1, 0);
+        o.push(2, 1);
+        assert_eq!(o.request_abort(2), Some(1));
+        assert_eq!(o.give_up(0, Cause::BusOff), Some(Finished { id: 1, gave_up: true }));
+        // Asked back, so aborted, whatever the controller says.
+        assert_eq!(o.give_up(1, Cause::BusOff), Some(Finished { id: 2, gave_up: false }));
+        assert_eq!(reports(&mut o), [(1, Done::GaveUp(Cause::BusOff)), (2, Done::Aborted)]);
+        assert_eq!(o.give_up(0, Cause::BusOff), None, "nothing left in the slot");
     }
 
     #[test]
