@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The error-warning level, and who waits for it to change.
+//! The error-warning level: as read, and as last taken by a waiter or a
+//! driver reporting it.
 
 use core::task::{Context, Poll, Waker};
 
@@ -43,6 +44,16 @@ impl Warning {
         }
     }
 
+    /// The level once it differs from the one last taken, taking it;
+    /// otherwise `None`. For a driver that reports the level as an event:
+    /// changes since the last take are merged, so a change and back is none.
+    pub fn take_change(&mut self) -> Option<bool> {
+        (self.now != self.taken).then(|| {
+            self.taken = self.now;
+            self.now
+        })
+    }
+
     /// Forgets the level, as after a reset, without waking the waiter.
     pub fn forget(&mut self) {
         self.now = false;
@@ -68,5 +79,20 @@ mod tests {
         assert_eq!(w.poll_change(&cx), Poll::Pending, "back where it was taken");
         w.forget();
         assert_eq!(w.poll_change(&cx), Poll::Pending);
+    }
+
+    #[test]
+    fn a_change_is_taken_once_without_a_waiter() {
+        let mut w = Warning::new();
+        assert_eq!(w.take_change(), None);
+        w.update(true);
+        assert_eq!(w.take_change(), Some(true));
+        assert_eq!(w.take_change(), None);
+        w.update(false);
+        w.update(true);
+        assert_eq!(w.take_change(), None, "back where it was taken");
+        w.update(false);
+        w.forget();
+        assert_eq!(w.take_change(), None);
     }
 }
