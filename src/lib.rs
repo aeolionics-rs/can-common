@@ -61,9 +61,10 @@ pub struct Counts {
     pub rx_frames: u64,
     /// Frames sent.
     pub tx_frames: u64,
-    /// Frames received with no room left for them.
+    /// Frames received but lost before the caller took them: no room left
+    /// for them, or the controller's receive FIFO overrunning.
     pub rx_dropped: u64,
-    /// Frames the controller's receive FIFO lost, full.
+    /// Of those, the ones the controller's receive FIFO lost, full.
     pub rx_overruns: u64,
     /// Transmissions that failed.
     pub tx_failed: u64,
@@ -100,8 +101,10 @@ impl Counts {
         self.rx_dropped = self.rx_dropped.wrapping_add(1);
     }
 
-    /// Counts a frame the controller's receive FIFO lost.
+    /// Counts a frame the controller's receive FIFO lost: as dropped, and
+    /// among those as an overrun, as can-hal's statistics count it.
     pub const fn overrun(&mut self) {
+        self.rx_dropped = self.rx_dropped.wrapping_add(1);
         self.rx_overruns = self.rx_overruns.wrapping_add(1);
     }
 
@@ -121,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_method_counts_its_own_field() {
+    fn each_method_counts_its_fields() {
         let mut counts = Counts::new();
         counts.received();
         counts.sent();
@@ -138,7 +141,8 @@ mod tests {
             Counts {
                 rx_frames: 1,
                 tx_frames: 2,
-                rx_dropped: 3,
+                // Three dropped, and the overrun.
+                rx_dropped: 4,
                 rx_overruns: 1,
                 tx_failed: 1,
                 bus_errors: 2,
@@ -151,7 +155,8 @@ mod tests {
         let mut counts = Counts {
             rx_frames: u64::MAX,
             tx_frames: u64::MAX,
-            rx_dropped: u64::MAX,
+            // dropped() and overrun() both add to it.
+            rx_dropped: u64::MAX - 1,
             rx_overruns: u64::MAX,
             tx_failed: u64::MAX,
             bus_errors: u64::MAX,
