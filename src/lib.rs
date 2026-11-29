@@ -49,21 +49,26 @@ pub trait Clock {
 }
 
 /// Running counts of what a channel received, sent, dropped and failed.
+///
+/// The counts are `u64`, as can-hal's statistics are, so none reaches its
+/// limit in practice: at 20,000 frames a second, a count takes about 29
+/// million years to pass [`u64::MAX`]. A driver adds to them with the methods
+/// below, which wrap, so that no count can panic in an interrupt handler.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Counts {
     /// Frames received.
-    pub rx_frames: u32,
+    pub rx_frames: u64,
     /// Frames sent.
-    pub tx_frames: u32,
+    pub tx_frames: u64,
     /// Frames received with no room left for them.
-    pub rx_dropped: u32,
+    pub rx_dropped: u64,
     /// Frames the controller's receive FIFO lost, full.
-    pub rx_overruns: u32,
+    pub rx_overruns: u64,
     /// Transmissions that failed.
-    pub tx_failed: u32,
+    pub tx_failed: u64,
     /// Bus errors seen.
-    pub bus_errors: u32,
+    pub bus_errors: u64,
 }
 
 impl Counts {
@@ -78,5 +83,85 @@ impl Counts {
             tx_failed: 0,
             bus_errors: 0,
         }
+    }
+
+    /// Counts a frame received.
+    pub const fn received(&mut self) {
+        self.rx_frames = self.rx_frames.wrapping_add(1);
+    }
+
+    /// Counts a frame sent.
+    pub const fn sent(&mut self) {
+        self.tx_frames = self.tx_frames.wrapping_add(1);
+    }
+
+    /// Counts a frame received with no room left for it.
+    pub const fn dropped(&mut self) {
+        self.rx_dropped = self.rx_dropped.wrapping_add(1);
+    }
+
+    /// Counts a frame the controller's receive FIFO lost.
+    pub const fn overrun(&mut self) {
+        self.rx_overruns = self.rx_overruns.wrapping_add(1);
+    }
+
+    /// Counts a transmission that failed.
+    pub const fn failed(&mut self) {
+        self.tx_failed = self.tx_failed.wrapping_add(1);
+    }
+
+    /// Counts a bus error.
+    pub const fn bus_error(&mut self) {
+        self.bus_errors = self.bus_errors.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_method_counts_its_own_field() {
+        let mut counts = Counts::new();
+        counts.received();
+        counts.sent();
+        counts.sent();
+        counts.dropped();
+        counts.dropped();
+        counts.dropped();
+        counts.overrun();
+        counts.failed();
+        counts.bus_error();
+        counts.bus_error();
+        assert_eq!(
+            counts,
+            Counts {
+                rx_frames: 1,
+                tx_frames: 2,
+                rx_dropped: 3,
+                rx_overruns: 1,
+                tx_failed: 1,
+                bus_errors: 2,
+            }
+        );
+    }
+
+    #[test]
+    fn counts_wrap() {
+        let mut counts = Counts {
+            rx_frames: u64::MAX,
+            tx_frames: u64::MAX,
+            rx_dropped: u64::MAX,
+            rx_overruns: u64::MAX,
+            tx_failed: u64::MAX,
+            bus_errors: u64::MAX,
+        };
+        counts.received();
+        counts.sent();
+        counts.dropped();
+        counts.overrun();
+        counts.failed();
+        counts.bus_error();
+        assert_eq!(counts, Counts::new());
     }
 }
