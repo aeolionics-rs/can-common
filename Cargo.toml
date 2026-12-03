@@ -15,5 +15,9 @@ defmt = ["dep:defmt"]
 [dependencies]
 defmt = { version = "1.0.1", optional = true }
 
+[lints.cargo]
+# Fail the build, not warn, on a dependency the library never uses.
+unused_dependencies = "deny"
+
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
